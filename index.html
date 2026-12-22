@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مراسيل</title>
+<style>
+:root{--bg:#f3f6fb;--card:#fff;--ink:#14213d;--main:#2846a8;--soft:#dfe7fb;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1628;--card:#1a2440;--ink:#e8edf8;--main:#4a6bd6;--soft:#2a3a68}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+main{max-width:520px;margin:auto;height:100dvh;display:flex;flex-direction:column}
+header{display:flex;gap:8px;align-items:center;padding:12px;background:var(--main);color:#fff}header b{flex:1}
+section{flex:1;overflow:auto;padding:12px}[hidden]{display:none!important}
+input,button{font:inherit;padding:12px;border-radius:10px;border:1px solid var(--soft);background:var(--card);color:var(--ink)}
+button{background:var(--main);color:#fff;border:0;cursor:pointer}
+form{display:flex;flex-direction:column;gap:8px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--card);padding:12px;border-radius:10px;margin-bottom:8px}
+.msg{max-width:80%;width:fit-content;padding:8px 12px;border-radius:14px;background:var(--card);margin:4px 0 4px auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.mine{background:var(--soft);margin:4px auto 4px 0}
+#send{flex-direction:row;padding:8px}#send input{flex:1;min-width:0}
+</style>
+</head>
+<body>
+<main>
+<header><button id="back" hidden>رجوع</button><b id="title">مراسيل</b><button id="out" hidden>خروج</button></header>
+<section id="auth">
+ <form id="login">
+  <input id="name" placeholder="اسمك (عند إنشاء حساب)">
+  <input id="phone" inputmode="tel" placeholder="رقم الهاتف 09xxxxxxxx" required>
+  <input id="pass" type="password" placeholder="كلمة المرور (8 أحرف على الأقل)" minlength="8" required>
+  <button value="in">دخول</button><button value="up">إنشاء حساب</button>
+ </form>
+</section>
+<section id="wait" hidden>حسابك بانتظار موافقة صاحب التطبيق.</section>
+<section id="home" hidden>
+ <div id="admin"></div>
+ <form id="find"><input id="other" inputmode="tel" placeholder="رقم صديقك" required><button>ابدأ محادثة</button></form>
+ <p>محادثاتك</p><div id="chats"></div>
+</section>
+<section id="chat" hidden></section>
+<form id="send" hidden><input id="text" placeholder="اكتب رسالة" maxlength="2000" autocomplete="off"><button>إرسال</button></form>
+</main>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,createUserWithEmailAndPassword,signInWithEmailAndPassword,onAuthStateChanged,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,doc,getDoc,setDoc,addDoc,collection,query,where,orderBy,limitToLast,onSnapshot,writeBatch,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyCe0xGgMsZQXctP9Xq4EZYgq4AQWq61Uks",
+  authDomain: "marasil-78761.firebaseapp.com",
+  projectId: "marasil-78761",
+  appId: "1:893789188263:web:479b0b5162dc6f9a0aeb82"
+};
+
+const app=initializeApp(firebaseConfig), auth=getAuth(app), db=getFirestore(app);
+const $=id=>document.getElementById(id);
+let me, profile, chatId, subs=[], msgSub, creating=false;
+
+function phone(v){
+  v=v.replace(/[٠-٩]/g,d=>"٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/\D/g,"").replace(/^00/,"");
+  return v.startsWith("0") ? "963"+v.slice(1) : v;
+}
+function show(id){
+  ["auth","wait","home","chat"].forEach(s=>$(s).hidden=s!==id);
+  $("send").hidden=$("back").hidden=id!=="chat";
+  $("out").hidden=id==="auth";
+}
+function row(text,label,fn){
+  const d=document.createElement("div"); d.className="row";
+  const s=document.createElement("span"); s.textContent=text; d.append(s);
+  const b=document.createElement("button"); b.textContent=label; b.onclick=fn; d.append(b);
+  return d;
+}
+const fail=e=>alert("لم تنجح العملية: "+(e.code||e.message));
+
+async function saveProfile(user,p,name){
+  await setDoc(doc(db,"users",user.uid),{phone:p,name,approved:false,admin:false});
+}
+$("login").onsubmit=async e=>{
+  e.preventDefault();
+  const p=phone($("phone").value), mail=p+"@phone.local", pw=$("pass").value;
+  try{
+    if(e.submitter.value==="up"){
+      const name=$("name").value.trim().slice(0,40);
+      if(!name) return alert("اكتب اسمك أولاً");
+      await createUserWithEmailAndPassword(auth,mail,pw);
+    } else await signInWithEmailAndPassword(auth,mail,pw);
+  }catch(err){fail(err)}
+};
+$("out").onclick=()=>signOut(auth).then(()=>location.reload());
+
+onAuthStateChanged(auth,user=>{
+  me=user; if(!user) return show("auth");
+  let started=false;
+  onSnapshot(doc(db,"users",user.uid),s=>{
+    profile=s.data();
+    if(!s.exists() && !s.metadata.fromCache && !creating){
+      creating=true;
+      const name=($("name").value.trim()||prompt("اكتب اسمك")||"بدون اسم").slice(0,40);
+      saveProfile(user,user.email.split("@")[0],name).catch(fail);
+    }
+    if(!profile?.approved){ if(started) location.reload(); return show("wait"); }
+    if(!started){started=true; start();}
+  },fail);
+});
+
+function start(){
+  show("home"); $("title").textContent=profile.name;
+  onSnapshot(query(collection(db,"chats"),where("members","array-contains",me.uid)),async s=>{
+    const rows=await Promise.all(s.docs.map(async d=>{
+      const id=d.data().members.find(u=>u!==me.uid);
+      const u=(await getDoc(doc(db,"users",id))).data();
+      return row(u.name,"فتح",()=>openChat(d.id,u.name));
+    }));
+    $("chats").replaceChildren(...rows);
+  },fail);
+  if(profile.admin) onSnapshot(collection(db,"users"),s=>{
+    $("admin").replaceChildren(...s.docs.filter(d=>d.id!==me.uid).map(d=>{
+      const u=d.data();
+      return row(`${u.name} (+${u.phone}) ${u.approved?"مفعّل":"ينتظر"}`,u.approved?"إيقاف":"موافقة",()=>{
+        const b=writeBatch(db);
+        b.update(d.ref,{approved:!u.approved});
+        const dir=doc(db,"directory",u.phone);
+        u.approved ? b.delete(dir) : b.set(dir,{uid:d.id,name:u.name});
+        b.commit().catch(fail);
+      });
+    }));
+  },fail);
+}
+
+$("find").onsubmit=async e=>{
+  e.preventDefault();
+  try{
+    const f=(await getDoc(doc(db,"directory",phone($("other").value)))).data();
+    if(!f||f.uid===me.uid) return alert("لا يوجد حساب مفعّل بهذا الرقم");
+    const members=[me.uid,f.uid].sort(), id=members.join("_");
+    await setDoc(doc(db,"chats",id),{members});
+    openChat(id,f.name);
+  }catch(err){fail(err)}
+};
+
+function openChat(id,name){
+  msgSub?.(); chatId=id; show("chat"); $("title").textContent=name; $("chat").replaceChildren();
+  msgSub=onSnapshot(query(collection(db,"chats",id,"messages"),orderBy("at"),limitToLast(100)),s=>{
+    $("chat").replaceChildren(...s.docs.map(d=>{
+      const m=d.data(), el=document.createElement("div");
+      el.className="msg"+(m.from===me.uid?" mine":""); el.textContent=m.text; return el;
+    }));
+    $("chat").scrollTop=$("chat").scrollHeight;
+  },fail);
+}
+$("back").onclick=()=>{msgSub?.(); show("home"); $("title").textContent=profile.name;};
+$("send").onsubmit=e=>{
+  e.preventDefault();
+  const text=$("text").value.trim(); if(!text) return;
+  $("text").value="";
+  addDoc(collection(db,"chats",chatId,"messages"),{from:me.uid,text,at:serverTimestamp()}).catch(fail);
+};
+</script>
+</body>
+</html>
