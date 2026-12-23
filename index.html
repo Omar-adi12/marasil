@@ -118,6 +118,7 @@ function start(){
     $("admin").replaceChildren(...s.docs.filter(d=>d.id!==me.uid).map(d=>{
       const u=d.data();
       return row(`${u.name} (+${u.phone}) ${u.approved?"مفعّل":"ينتظر"}`,u.approved?"إيقاف":"موافقة",()=>{
+         if(profile.admin) setDoc(doc(db,"directory",profile.phone),{uid:me.uid,name:profile.name}).catch(fail);
         const b=writeBatch(db);
         b.update(d.ref,{approved:!u.approved});
         const dir=doc(db,"directory",u.phone);
